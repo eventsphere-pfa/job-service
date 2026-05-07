@@ -17,6 +17,7 @@ public class CandidatureMapper {
         dto.setCvJoint(candidature.getCvJoint());
         dto.setOffreEmploiId(candidature.getOffreEmploiId());
         dto.setUtilisateurSpecialId(candidature.getUtilisateurSpecialId());
+        dto.setNomCandidat(candidature.getNomUtilisateur());
         return dto;
     }
 

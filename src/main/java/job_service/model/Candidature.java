@@ -28,6 +28,8 @@ public class Candidature {
     @Column(nullable = false)
     private Long utilisateurSpecialId;
 
+    private String nomUtilisateur;
+
     // ==============================
     // GETTERS
     // ==============================
@@ -37,6 +39,7 @@ public class Candidature {
     public String getCvJoint() { return cvJoint; }
     public Long getOffreEmploiId() { return offreEmploiId; }
     public Long getUtilisateurSpecialId() { return utilisateurSpecialId; }
+    public String getNomUtilisateur() { return nomUtilisateur; }
 
     // ==============================
     // SETTERS
@@ -47,4 +50,5 @@ public class Candidature {
     public void setCvJoint(String cvJoint) { this.cvJoint = cvJoint; }
     public void setOffreEmploiId(Long offreEmploiId) { this.offreEmploiId = offreEmploiId; }
     public void setUtilisateurSpecialId(Long utilisateurSpecialId) { this.utilisateurSpecialId = utilisateurSpecialId; }
+    public void setNomUtilisateur(String nomUtilisateur) { this.nomUtilisateur = nomUtilisateur; }
 }

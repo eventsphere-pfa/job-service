@@ -15,25 +15,8 @@ public class UserServiceClient {
     private final RestTemplate restTemplate = new RestTemplate();
 
     /**
-     * Vérifie qu'un utilisateur existe dans user-service.
-     * @param userId  id de l'utilisateur
-     * @param bearerToken  header Authorization complet ("Bearer xxx")
-     */
-    public boolean userExists(Long userId, String bearerToken) {
-        try {
-            HttpHeaders headers = new HttpHeaders();
-            headers.set("Authorization", bearerToken);
-            ResponseEntity<Map> response = restTemplate.exchange(
-                    userServiceUrl + "/internal/users/" + userId,
-                    HttpMethod.GET, new HttpEntity<>(headers), Map.class);
-            return response.getStatusCode().is2xxSuccessful();
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /**
      * Récupère les informations d'un utilisateur depuis user-service.
+     * Returns the "data" map: { id, nomComplet, email, role, ... }
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> getUserById(Long userId, String bearerToken) {
@@ -41,11 +24,26 @@ public class UserServiceClient {
             HttpHeaders headers = new HttpHeaders();
             headers.set("Authorization", bearerToken);
             ResponseEntity<Map> response = restTemplate.exchange(
-                    userServiceUrl + "/internal/users/" + userId,
+                    userServiceUrl + "/users/internal/" + userId,
                     HttpMethod.GET, new HttpEntity<>(headers), Map.class);
-            return response.getBody();
+            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
+                Object data = response.getBody().get("data");
+                if (data instanceof Map) return (Map<String, Object>) data;
+            }
+            return null;
         } catch (Exception e) {
+            System.out.println("⚠️ UserServiceClient.getUserById failed: " + e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Récupère uniquement le nom complet d'un utilisateur (null-safe).
+     */
+    public String getNomUtilisateur(Long userId, String bearerToken) {
+        Map<String, Object> user = getUserById(userId, bearerToken);
+        if (user == null) return null;
+        Object nom = user.get("nomComplet");
+        return nom != null ? nom.toString() : null;
     }
 }

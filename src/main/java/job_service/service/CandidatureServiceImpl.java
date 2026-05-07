@@ -1,13 +1,20 @@
 package job_service.service;
 
+import job_service.client.MessagesServiceClient;
+import job_service.client.UserServiceClient;
 import job_service.dto.response.CandidatureResponseDTO;
 import job_service.mapper.CandidatureMapper;
 import job_service.model.Candidature;
+import job_service.model.OffreEmploi;
 import job_service.model.enums.StatutCandidature;
 import job_service.repository.CandidatureRepository;
+import job_service.repository.OffreEmploiRepository;
 import job_service.service.interfaces.ICandidatureService;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,20 +27,30 @@ import java.util.List;
 public class CandidatureServiceImpl implements ICandidatureService {
 
     private final CandidatureRepository candidatureRepository;
+    private final OffreEmploiRepository offreEmploiRepository;
     private final CandidatureMapper candidatureMapper;
+    private final MessagesServiceClient messagesServiceClient;
+    private final UserServiceClient userServiceClient;
     private final String CV_UPLOAD_DIR = "uploads/cvs/";
 
     public CandidatureServiceImpl(CandidatureRepository candidatureRepository,
-                                  CandidatureMapper candidatureMapper) {
+                                  OffreEmploiRepository offreEmploiRepository,
+                                  CandidatureMapper candidatureMapper,
+                                  MessagesServiceClient messagesServiceClient,
+                                  UserServiceClient userServiceClient) {
         this.candidatureRepository = candidatureRepository;
+        this.offreEmploiRepository = offreEmploiRepository;
         this.candidatureMapper = candidatureMapper;
+        this.messagesServiceClient = messagesServiceClient;
+        this.userServiceClient = userServiceClient;
     }
 
     @Override
     public CandidatureResponseDTO postuler(Long offreEmploiId,
                                            Long utilisateurSpecialId,
                                            MultipartFile cvFile,
-                                           String nomUtilisateur) throws IOException {
+                                           String nomUtilisateur,
+                                           String bearerToken) throws IOException {
         if (candidatureRepository.existsByOffreEmploiIdAndUtilisateurSpecialId(
                 offreEmploiId, utilisateurSpecialId)) {
             throw new RuntimeException("Vous avez déjà postulé à cette offre !");
@@ -44,11 +61,47 @@ public class CandidatureServiceImpl implements ICandidatureService {
         Candidature candidature = new Candidature();
         candidature.setOffreEmploiId(offreEmploiId);
         candidature.setUtilisateurSpecialId(utilisateurSpecialId);
+        candidature.setNomUtilisateur(nomUtilisateur);
         candidature.setDateCandidature(LocalDateTime.now());
         candidature.setStatut(StatutCandidature.EN_ATTENTE);
         candidature.setCvJoint(cheminCv);
 
-        return candidatureMapper.toResponseDTO(candidatureRepository.save(candidature));
+        CandidatureResponseDTO result = candidatureMapper.toResponseDTO(
+                candidatureRepository.save(candidature));
+
+        // Notify recruiter via MessagesService (fire-and-forget, non-blocking)
+        notifierRecruteurPostulation(offreEmploiId, utilisateurSpecialId, bearerToken);
+
+        return result;
+    }
+
+    /**
+     * After a candidate applies, auto-send a message to the recruiter.
+     */
+    private void notifierRecruteurPostulation(Long offreEmploiId, Long candidatId,
+                                              String bearerToken) {
+        try {
+            OffreEmploi offre = offreEmploiRepository.findById(offreEmploiId).orElse(null);
+            if (offre == null || bearerToken == null) return;
+
+            Long recruteurId = offre.getClientId();
+
+            // Create conversation between candidate (sender) and recruiter
+            Long conversationId = messagesServiceClient.creerConversation(
+                    candidatId, recruteurId, offre.getTitrePoste(), bearerToken);
+
+            if (conversationId != null) {
+                // Send message as candidate (JWT identifies the sender)
+                messagesServiceClient.envoyerMessage(
+                        recruteurId,
+                        conversationId,
+                        "Bonjour, j'ai postulé à votre offre « " + offre.getTitrePoste() + " ».",
+                        bearerToken
+                );
+            }
+        } catch (Exception e) {
+            System.out.println("⚠️ Notification postuler failed (non-critical): " + e.getMessage());
+        }
     }
 
     private String sauvegarderCv(MultipartFile fichier, String nomUtilisateur) throws IOException {
@@ -85,17 +138,81 @@ public class CandidatureServiceImpl implements ICandidatureService {
     }
 
     @Override
-    public List<CandidatureResponseDTO> getCandidaturesParOffre(Long offreEmploiId) {
-        return candidatureMapper.toResponseDTOList(
+    public List<CandidatureResponseDTO> getCandidaturesParOffre(Long offreEmploiId, String bearerToken) {
+        List<CandidatureResponseDTO> list = candidatureMapper.toResponseDTOList(
                 candidatureRepository.findByOffreEmploiId(offreEmploiId));
+        // Enrich with real candidate names (fallback for old rows without nomUtilisateur)
+        if (bearerToken != null) {
+            list.forEach(dto -> {
+                if (dto.getNomCandidat() == null || dto.getNomCandidat().isBlank()) {
+                    String nom = userServiceClient.getNomUtilisateur(dto.getUtilisateurSpecialId(), bearerToken);
+                    if (nom != null) dto.setNomCandidat(nom);
+                }
+            });
+        }
+        return list;
     }
 
     @Override
-    public CandidatureResponseDTO changerStatut(Long id, StatutCandidature statut) {
+    public CandidatureResponseDTO changerStatut(Long id, StatutCandidature statut,
+                                                String bearerToken) {
         Candidature candidature = candidatureRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Candidature introuvable !"));
         candidature.setStatut(statut);
-        return candidatureMapper.toResponseDTO(candidatureRepository.save(candidature));
+        CandidatureResponseDTO result = candidatureMapper.toResponseDTO(
+                candidatureRepository.save(candidature));
+
+        // Notify candidate of decision (only for final decisions)
+        if (statut == StatutCandidature.ACCEPTEE || statut == StatutCandidature.REFUSEE) {
+            notifierCandidatDecision(candidature, statut, bearerToken);
+        }
+
+        return result;
+    }
+
+    /**
+     * After recruiter makes a decision, auto-send a message to the candidate.
+     */
+    private void notifierCandidatDecision(Candidature candidature, StatutCandidature statut,
+                                          String bearerToken) {
+        try {
+            OffreEmploi offre = offreEmploiRepository
+                    .findById(candidature.getOffreEmploiId()).orElse(null);
+            if (offre == null || bearerToken == null) return;
+
+            Long recruteurId = offre.getClientId();
+            Long candidatId  = candidature.getUtilisateurSpecialId();
+
+            // Create/reuse conversation between recruiter (sender) and candidate
+            Long conversationId = messagesServiceClient.creerConversation(
+                    recruteurId, candidatId, offre.getTitrePoste(), bearerToken);
+
+            if (conversationId != null) {
+                String message = statut == StatutCandidature.ACCEPTEE
+                        ? "Félicitations ! Votre candidature pour « " + offre.getTitrePoste()
+                          + " » a été acceptée. Nous vous contacterons prochainement."
+                        : "Nous avons bien examiné votre candidature pour « " + offre.getTitrePoste()
+                          + " », mais nous ne pouvons pas y donner suite. Merci de votre intérêt.";
+
+                messagesServiceClient.envoyerMessage(candidatId, conversationId,
+                        message, bearerToken);
+            }
+        } catch (Exception e) {
+            System.out.println("⚠️ Notification changerStatut failed (non-critical): " + e.getMessage());
+        }
+    }
+
+    @Override
+    public Resource getCvResource(Long candidatureId) {
+        Candidature candidature = candidatureRepository.findById(candidatureId)
+                .orElseThrow(() -> new RuntimeException("Candidature introuvable !"));
+        if (candidature.getCvJoint() == null)
+            throw new RuntimeException("Aucun CV joint à cette candidature.");
+        Path path = Paths.get(candidature.getCvJoint());
+        Resource resource = new FileSystemResource(path);
+        if (!resource.exists())
+            throw new RuntimeException("Fichier CV introuvable sur le serveur.");
+        return resource;
     }
 
     @Override

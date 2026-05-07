@@ -22,7 +22,6 @@ public class OffreEmploi {
 
     private String competencesRequises;
 
-    @Column(nullable = false)
     private LocalDateTime dateDebut;
 
     private LocalDateTime dateFin;
